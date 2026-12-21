@@ -2,6 +2,7 @@ package com.github.maprevealer;
 
 import com.github.maprevealer.commands.RevealMapCommand;
 import com.github.maprevealer.util.MapRenderService;
+import com.github.maprevealer.util.MapZoom;
 import com.github.maprevealer.wall.MapWallManager;
 import org.bukkit.plugin.java.JavaPlugin;
 
@@ -26,8 +27,8 @@ public class MapRevealerPlugin extends JavaPlugin {
         walls = new MapWallManager(this, renderer);
         getServer().getPluginManager().registerEvents(walls, this);
         RevealMapCommand revealCommand = new RevealMapCommand(this);
-        getCommand("revealmap").setExecutor(revealCommand);
-        getCommand("revealmap").setTabCompleter(revealCommand);
+        getCommand("mapreveal").setExecutor(revealCommand);
+        getCommand("mapreveal").setTabCompleter(revealCommand);
         getLogger().info("MapRevealer has been enabled!");
     }
 
@@ -40,4 +41,10 @@ public class MapRevealerPlugin extends JavaPlugin {
 
     public MapRenderService renderer() { return renderer; }
     public MapWallManager walls() { return walls; }
+
+    /** Zoom for new held maps and new walls; falls back to near when the setting is invalid. */
+    public MapZoom defaultZoom() {
+        MapZoom zoom = MapZoom.parse(getConfig().getString("rendering.default-zoom", "near"));
+        return zoom == null ? MapZoom.NEAR : zoom;
+    }
 }

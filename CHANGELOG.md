@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Unified command shape `/mapreveal hand|wall [zoom] [style] [y:<level>]`; options may be given in any order.
+- Named zoom levels `close`, `near`, `medium`, `far`, and `max` (scales 0–4) for held maps and walls, with `rendering.default-zoom` (default `near`).
+- Holding an empty map with `/mapreveal hand` creates a revealed map of the surrounding area, aligned to the vanilla map grid.
+- Zooming a held filled map creates a new map like a cartography table, leaving other copies untouched.
+- Create a wall with a zoom, style, and depth in one command; looking at an existing wall and running `/mapreveal wall [zoom] [style] [y:<level>]` changes it, including re-zooming all of its maps.
+- Wall actions `info`, `refresh`, `expand`, `remove`, and `set` act on the wall being looked at when no name is given; wall names are generated when omitted.
+- `/mapreveal styles` lists styles and zoom levels.
+
+### Changed
+
+- `/mapreveal` is now the primary command; `/revealmap` and `/reveal` remain aliases and the older argument forms still work.
+- Styles grade every one of the 61 map palette colors and snap to the nearest displayable color, instead of remapping a hand-picked subset; all styles were retuned (for example, `nether` turns water into lava and `autumn` turns foliage orange and red).
+- Terrain shading now matches vanilla maps: rising ground is brighter, falling ground darker, flat ground normal, with vanilla dithering; water is shaded by depth.
+- New walls use the configured default zoom (`near`) instead of scale 0.
+
+### Fixed
+
+- Rising terrain was drawn with the darkest map shade and flat terrain with the brightest, which inverted relief on every map.
+
 ## [1.2.0] - 2026-09-30
 
 ### Added

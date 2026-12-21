@@ -114,7 +114,38 @@ class MapRenderServiceTest {
         byte[] pixels = MapRevealer.renderPixels(terrain, 0, 0, 1, null, ColorScheme.NORMAL);
 
         assertEquals(128 * 128, pixels.length);
-        assertTrue(java.util.Arrays.stream(toInts(pixels)).allMatch(color -> color == (11 * 4 + 2)));
+        // Flat terrain uses vanilla's NORMAL shade; the dither never reaches the slope thresholds.
+        assertTrue(java.util.Arrays.stream(toInts(pixels)).allMatch(color -> color == (11 * 4 + MapColorPalette.SHADE_NORMAL)));
+    }
+
+    @Test
+    void terrainRisingSouthIsBrightAndFallingIsDarkLikeVanilla() {
+        // Height grows by two blocks per row toward the south on the left half and falls on the right half.
+        MapRevealer.TerrainReader terrain = new MapRevealer.TerrainReader() {
+            @Override public Material getBlockType(int x, int y, int z) {
+                return y == getHighestBlockYAt(x, z) ? Material.STONE : Material.AIR;
+            }
+            @Override public int getHighestBlockYAt(int x, int z) { return x < 0 ? 100 + 2 * z : 100 - 2 * z; }
+            @Override public int getMinHeight() { return 0; }
+        };
+        byte[] pixels = MapRevealer.renderPixels(terrain, 0, 32, 1, null, ColorScheme.NORMAL);
+        assertEquals(11 * 4 + MapColorPalette.SHADE_HIGH, Byte.toUnsignedInt(pixels[10 + 20 * 128]));
+        assertEquals(11 * 4 + MapColorPalette.SHADE_LOW, Byte.toUnsignedInt(pixels[100 + 20 * 128]));
+    }
+
+    @Test
+    void shallowWaterIsBrighterThanDeepWater() {
+        MapRevealer.TerrainReader terrain = new MapRevealer.TerrainReader() {
+            @Override public Material getBlockType(int x, int y, int z) {
+                int floor = x < 0 ? 61 : 40;
+                return y > 62 ? Material.AIR : y > floor ? Material.WATER : Material.SAND;
+            }
+            @Override public int getHighestBlockYAt(int x, int z) { return 62; }
+            @Override public int getMinHeight() { return 0; }
+        };
+        byte[] pixels = MapRevealer.renderPixels(terrain, 0, 0, 1, null, ColorScheme.NORMAL);
+        assertEquals(MapColorPalette.WATER * 4 + MapColorPalette.SHADE_HIGH, Byte.toUnsignedInt(pixels[10 + 10 * 128]));
+        assertEquals(MapColorPalette.WATER * 4 + MapColorPalette.SHADE_LOW, Byte.toUnsignedInt(pixels[100 + 10 * 128]));
     }
 
     @Test

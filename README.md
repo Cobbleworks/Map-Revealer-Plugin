@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">Cobbleworks - Map Revealer Plugin</h1>
 <p align="center">
-  <b>Fill held maps from terrain or keep complete item-frame map walls synchronized automatically.</b><br>
+  <b>Fill held maps from terrain or keep complete item-frame map walls synchronized automatically, in any zoom and style.</b><br>
   <b>Render safely from chunk snapshots, update only changed pixels, and control markers, labels, locking, and refresh timing.</b>
 </p>
 <p align="center">
@@ -14,12 +14,13 @@ Map Revealer renders the terrain covered by a filled map without requiring a pla
 
 ## Core Features
 
-- Renders all 128 × 128 pixels of the map held in the player's main hand
-- Supports all five Minecraft map scales (0–4), surface rendering, and fixed Y-level slices
+- One command shape for both modes: `/mapreveal hand|wall [zoom] [style] [y:<level>]`
+- Renders all 128 × 128 pixels of the map held in the player's main hand, or turns an empty map into a revealed map of the surrounding area
+- Five named zoom levels, `close` to `max`, matching the vanilla map scales, for held maps and walls alike
 - Renders Overworld terrain, End islands with transparent void, and Nether slices below the bedrock roof
-- Includes normal colors and nine themed palettes
-- Preserves terrain shading while applying themed colors
-- Automatically locks maps rendered with a themed scheme
+- Includes normal colors and nine styles for held maps and walls
+- Uses vanilla relief shading and water depth shading, which every style preserves
+- Automatically locks maps rendered with a style or a depth
 - Provides a separate command for locking any filled map
 - Creates complete map grids in connected empty item frames and glow item frames
 - Adopts correctly aligned maps already sitting in frames without replacing their map IDs
@@ -47,7 +48,7 @@ Map Revealer renders the terrain covered by a filled map without requiring a pla
     - [Existing Maps and Safety](#existing-maps-and-safety)
     - [Refreshes and Changed Regions](#refreshes-and-changed-regions)
     - [Markers, Labels, Locking, and Expansion](#markers-labels-locking-and-expansion)
-8. [Color Schemes](#color-schemes)
+8. [Map Styles](#map-styles)
 9. [Commands](#commands)
 10. [Permissions](#permissions)
 11. [Operational Notes](#operational-notes)
@@ -61,7 +62,7 @@ Map Revealer renders the terrain covered by a filled map without requiring a pla
 2. Stop the server and copy the jar into `plugins/`.
 3. Start the server.
 4. Give trusted players `maprevealer.reveal`, or use the command as an operator.
-5. Hold a filled map in the main hand and run `/revealmap`.
+5. Hold a filled map or an empty map in the main hand and run `/mapreveal hand`.
 
 The first start creates `plugins/MapRevealer/config.yml`. Managed walls are stored separately in `walls.yml`; edit neither file while the server is running.
 
@@ -75,6 +76,7 @@ None. Map Revealer is self-contained and does not hook into a permissions plugin
 
 | Setting | Default | Description |
 |---------|---------|-------------|
+| `rendering.default-zoom` | `near` | Zoom for new held maps and new walls: `close`, `near`, `medium`, `far`, `max`, or `0`–`4` |
 | `rendering.generate-missing-chunks` | `false` | Allow a reveal to generate terrain that does not exist yet |
 | `rendering.max-chunks-per-map` | `16384` | Refuse a single map render above this terrain-chunk count |
 | `rendering.capture-chunks-per-tick` | `16` | Maximum chunk captures requested per batch |
@@ -82,7 +84,7 @@ None. Map Revealer is self-contained and does not hook into a permissions plugin
 | `rendering.nether-depth` | `64` | Default downward slice in Nether worlds; avoids the roof |
 | `rendering.max-pending-maps` | `256` | Maximum queued wall or held-map renders |
 | `map-walls.max-frames` | `256` | Maximum maps managed by one wall |
-| `map-walls.max-scale` | `4` | Largest scale accepted when creating or adopting a wall |
+| `map-walls.max-scale` | `4` | Largest zoom (0–4) accepted when creating, adopting, or re-zooming a wall |
 | `map-walls.discovery-span` | `24` | Maximum frame discovery distance from the selected frame |
 | `map-walls.minimum-refresh-minutes` | `5` | Lowest per-wall interval accepted by commands |
 | `map-walls.defaults.refresh-minutes` | `30` | Initial automatic refresh interval |
@@ -94,30 +96,38 @@ When upgrading an older configuration without `config-version`, the previous shi
 
 ## Map Scales and Dimensions
 
-[Minecraft Wiki](https://minecraft.wiki/w/Tutorial:Mapping) documents five scales:
+[Minecraft Wiki](https://minecraft.wiki/w/Tutorial:Mapping) documents five map scales. Map Revealer names them as zoom levels; the number works as well:
 
-| Scale | Blocks per pixel | Terrain covered by each map |
-|-------|------------------|-----------------------------|
-| `0` | 1 | 128 × 128 |
-| `1` | 2 | 256 × 256 |
-| `2` | 4 | 512 × 512 |
-| `3` | 8 | 1024 × 1024 |
-| `4` | 16 | 2048 × 2048 |
+| Zoom | Scale | Blocks per pixel | Terrain covered by each map |
+|------|-------|------------------|-----------------------------|
+| `close` | `0` | 1 | 128 × 128 |
+| `near` (default) | `1` | 2 | 256 × 256 |
+| `medium` | `2` | 4 | 512 × 512 |
+| `far` | `3` | 8 | 1024 × 1024 |
+| `max` | `4` | 16 | 2048 × 2048 |
 
-All scales work for held maps and walls. Larger scales take longer to load, particularly when generating new terrain. Chunk capture runs in bounded strips rather than keeping an entire scale-4 map's snapshots in memory. Terrain appears progressively, starting with maps nearest the selected frame, and wall refreshes report progress every ten seconds.
+All zoom levels work for held maps and walls. New held maps snap to the same grid as vanilla maps, so a map made by Map Revealer lines up with one made at a cartography table. Larger scales take longer to load, particularly when generating new terrain. Chunk capture runs in bounded strips rather than keeping an entire scale-4 map's snapshots in memory. Terrain appears progressively, starting with maps nearest the selected frame, and wall refreshes report progress every ten seconds.
 
-A **10×10 wall at scale 4 covers 20,480×20,480 blocks**, or up to **1,638,400 chunks**. Frame contents appear immediately, but terrain rendering follows through the queue. With the default `generate-missing-chunks: false`, unexplored, ungenerated terrain remains transparent permanently until it exists and the wall is refreshed. Waiting alone cannot fill that terrain. Start with scale 0 or 1 for a local wall, or explore/pregenerate the larger area and run `/revealmap wall refresh <name>`. Completion messages report missing chunks and maps with no generated terrain. Existing End void also remains transparent by design.
+A **10×10 wall at scale 4 covers 20,480×20,480 blocks**, or up to **1,638,400 chunks**. Frame contents appear immediately, but terrain rendering follows through the queue. With the default `generate-missing-chunks: false`, unexplored, ungenerated terrain remains transparent permanently until it exists and the wall is refreshed. Waiting alone cannot fill that terrain. Start with `close` or `near` for a local wall, or explore/pregenerate the larger area and run `/mapreveal wall refresh`. Completion messages report missing chunks and maps with no generated terrain. Existing End void also remains transparent by design.
 
-In the End, islands render normally and void remains transparent. In the Nether, automatic rendering samples downward from `rendering.nether-depth` (Y=64 by default), exposing lava, terrain, and structures below the roof. A depth slice shows one layer of the dimension: choose another Y-level to reveal a different floor. A `nether` color theme changes colors independently of the world's dimension.
+In the End, islands render normally and void remains transparent. In the Nether, automatic rendering samples downward from `rendering.nether-depth` (Y=64 by default), exposing lava, terrain, and structures below the roof. A depth slice shows one layer of the dimension: choose another Y-level to reveal a different floor. A `nether` style changes colors independently of the world's dimension.
 
 ## Using Map Revealer
+
+Hold a map and run `/mapreveal hand [zoom] [style] [y:<level>]`. Every option is optional and the order does not matter:
+
+- **Empty map:** a new map is created around your position at the chosen zoom (or `rendering.default-zoom`), aligned to the vanilla map grid, and one empty map is used up.
+- **Filled map, no zoom or the same zoom:** the map is re-rendered in place with the chosen style and depth.
+- **Filled map, different zoom:** like a cartography table, a new map at that zoom replaces the held copy; other copies of the old map are left untouched.
+- Maps that belong to a managed wall are refused; change those through `/mapreveal wall`.
 
 The command samples one world position for every map pixel. The map's own world, center, and scale determine the sampled X/Z coordinates.
 
 - With no depth, each pixel uses the world's surface and skips fully transparent blocks. Nether worlds use the configured below-roof slice instead.
 - With a depth, sampling begins at the requested Y-level and moves downward past air or transparent blocks.
 - Water and foliage receive specialized color handling; surrounding elevation is used for terrain shading.
-- A themed color scheme remaps the calculated Minecraft map color while retaining its shade where appropriate.
+- Terrain shading follows vanilla: ground rising to the south is brighter, falling ground darker, and water is brighter when shallow.
+- A style remaps the calculated Minecraft map color while keeping its shade, so relief survives every style.
 - The completed pixel data is written to the existing map item; the command does not create a new map.
 - Generated terrain chunks are loaded asynchronously. Ungenerated chunks stay blank unless `generate-missing-chunks` is explicitly enabled.
 
@@ -130,10 +140,10 @@ The player must remain online for the completion message, and the filled map mus
 Build a complete rectangular grid of item frames or glow item frames on one vertical surface. Look directly at the frame that should represent your current location and run:
 
 ```text
-/revealmap wall create spawn 0
+/mapreveal wall near autumn
 ```
 
-For a 3×3 wall, use the center frame. Empty frames receive newly created maps; the selected frame is centered on the player's current X/Z position and neighboring maps are offset by exactly one map width. The wall definition and frame/map IDs are saved in `walls.yml`, then the first refresh is queued.
+The options are the same as for held maps: zoom, style, and `y:<level>`, in any order. Add `name:<wall>` to choose a name; otherwise walls are named `wall-1`, `wall-2`, and so on. For a 3×3 wall, use the center frame. Empty frames receive newly created maps; the selected frame is centered on the player's current X/Z position and neighboring maps are offset by exactly one map width. The wall definition and frame/map IDs are saved in `walls.yml`, then the first refresh is queued.
 
 ### Existing Maps and Safety
 
@@ -145,73 +155,65 @@ Creation stops before making changes if it encounters an irregular frame shape, 
 
 Every wall has its own interval, initially `30` minutes. Refresh jobs are serialized so large walls cannot start all of their maps simultaneously. Paper loads existing terrain chunks asynchronously, immutable chunk snapshots are processed off-thread, and the resulting colors are applied on the server thread. The map writer compares the new buffer with the saved vanilla buffer and marks only changed pixels dirty.
 
-Set a persistent theme with `/revealmap wall set <name> theme sepia` (or `nether`, `ender`, etc.). Use `/revealmap wall set <name> depth 64` for a fixed slice, or `depth auto` for the dimension default. These settings queue a refresh automatically and survive restarts. Themed, depth-sliced, and Nether wall maps stay locked to preserve their pixels.
+To change an existing wall, look at any of its frames and run the same command with new options, for example `/mapreveal wall far sepia` or `/mapreveal wall y:64`. `/mapreveal wall` without options shows the wall's settings. Changing the zoom re-centers every map of the wall around the same origin, keeping their map IDs. Style, zoom, and depth queue a refresh automatically and survive restarts. Styled, depth-sliced, and Nether wall maps stay locked to preserve their pixels.
 
-Use `/revealmap wall refresh <name>` for an immediate administrative refresh. Frames that are unloaded, removed, emptied, or contain a different map are skipped rather than repaired or overwritten.
+Use `/mapreveal wall refresh` for an immediate refresh of the wall you look at, or name it: `/mapreveal wall refresh <wall>`. Frames that are unloaded, removed, emptied, or contain a different map are skipped rather than repaired or overwritten.
 
 ### Markers, Labels, Locking, and Expansion
 
 - `markers on` adds live player cursors to maps that currently contain those players.
 - `label <text>` places a named region marker on the selected origin map; use `label off` to remove it.
 - `locked on|off` controls the locked state of every managed map without disabling plugin refreshes.
-- `/revealmap wall expand <name>` explicitly claims connected empty frames around a selected managed frame.
+- `/mapreveal wall expand` explicitly claims connected empty frames around a selected managed frame.
 - `auto-expand on` lets a wall claim a newly placed adjacent empty frame. It remains opt-in so ordinary decoration is never changed unexpectedly.
 
-## Color Schemes
+## Map Styles
 
-There are 10 scheme values: the standard palette plus nine themed alternatives.
+There are 10 styles: the standard palette plus nine alternatives. They work for held maps and walls. Each style grades all 61 Minecraft map colors and picks the closest color the map palette can display, keeping each pixel's shade.
 
-| Scheme | Appearance |
-|--------|------------|
+| Style | Appearance |
+|-------|------------|
 | `normal` | Standard Minecraft map colors |
-| `withered` | Faded and desaturated |
-| `ender` | Purple void tones |
-| `mystic` | Blue and purple magical tones |
-| `nether` | Red and orange volcanic tones |
-| `sepia` | Warm antique tones |
-| `grayscale` | Monochrome shades |
-| `inverted` | Reversed color treatment |
-| `ocean` | Blue and green nautical tones |
-| `autumn` | Orange and brown seasonal tones |
+| `withered` | Faded, dusty, washed-out colors |
+| `ender` | Void purple with pale end-stone highlights |
+| `mystic` | Moonlit blue and violet tones |
+| `nether` | Crimson and ember tones; water becomes lava |
+| `sepia` | Antique parchment browns |
+| `grayscale` | True black and white tones |
+| `inverted` | Photographic negative, including inverted relief |
+| `ocean` | Teal and sea-blue nautical tones |
+| `autumn` | Orange and red foliage on golden fields, steel-blue water |
 
-Any scheme other than `normal`, or any depth slice, is locked automatically after rendering. Normal maps remain able to update through ordinary Minecraft exploration unless `/revealmap lock` is used.
+Any style other than `normal`, or any depth slice, is locked automatically after rendering. Normal maps remain able to update through ordinary Minecraft exploration unless `/mapreveal lock` is used. `theme` and `scheme` are accepted wherever `style` is.
 
 ## Commands
 
-`/reveal` and `/mapreveal` are aliases for `/revealmap`. Commands are player-only and require a filled map in the main hand where noted.
+`/revealmap` and `/reveal` are aliases for `/mapreveal`. Commands are player-only. Options in `[zoom] [style] [y:<level>]` may be given in any order; `surface` selects the dimension default depth.
 
 | Command | Description |
 |---------|-------------|
-| `/revealmap reveal [depth] [theme]` | Render the held map with explicit command structure. The shorter forms below remain supported. |
-| `/revealmap` | Render the held map at surface level with normal colors. |
-| `/revealmap <depth>` | Render from a specific Y-level within the current world's height bounds. |
-| `/revealmap <scheme>` | Render the surface with one of the listed schemes. |
-| `/revealmap <depth> <scheme>` | Combine a Y-level with a color scheme. The two arguments may be supplied in either order. |
-| `/revealmap lock` | Lock the held map against normal exploration updates. |
-| `/revealmap schemes` | List all schemes in chat. `/revealmap colors` does the same. |
-| `/revealmap help` | Show the in-game command summary. |
-| `/revealmap wall create <name> [scale]` | Create or safely adopt the connected rectangular frame wall being viewed. |
-| `/revealmap wall expand <name>` | Add connected empty frames around the managed frame being viewed. |
-| `/revealmap wall refresh <name\|all>` | Force an immediate terrain refresh. |
-| `/revealmap wall set <name> theme <theme>` | Apply and save a wall theme, then refresh it. |
-| `/revealmap wall set <name> depth <Y\|auto>` | Choose a slice or the dimension default, then refresh it. |
-| `/revealmap wall set <name> interval <minutes>` | Change the automatic refresh interval. |
-| `/revealmap wall set <name> <locked\|markers\|auto-expand> <on\|off>` | Change a boolean wall option. |
-| `/revealmap wall set <name> label <text\|off>` | Add or remove the origin-map region label. |
-| `/revealmap wall list` | Show stored wall sizes and settings. |
-| `/revealmap wall remove <name>` | Stop managing a wall without deleting its frames or maps. |
+| `/mapreveal hand [zoom] [style] [y:<level>]` | Render the held map. An empty map becomes a new map of your area; a different zoom makes a new map like a cartography table. |
+| `/mapreveal wall [zoom] [style] [y:<level>] [name:<wall>]` | Look at an item-frame wall: create it, or change the managed wall you look at. Without options, show its settings. |
+| `/mapreveal wall info\|refresh\|expand\|remove [wall]` | Act on the wall you look at, or on a named wall. |
+| `/mapreveal wall refresh all` | Refresh every managed wall. |
+| `/mapreveal wall set [wall] <setting> <value>` | Settings: `zoom`, `style`, `depth` (`Y` or `auto`), `interval` (minutes), `locked`, `markers`, `auto-expand` (`on`/`off`), `label` (`text` or `off`). |
+| `/mapreveal wall list` | Show all walls. `/mapreveal walls` does the same. |
+| `/mapreveal styles` | List styles and zoom levels. |
+| `/mapreveal lock` | Lock the held map against normal exploration updates. |
+| `/mapreveal help` | Show the in-game command summary. |
 
 Examples:
 
 ```text
-/revealmap 64
-/revealmap sepia
-/revealmap -10 grayscale
-/revealmap mystic 32
-/revealmap wall create atlas 4
-/revealmap wall set atlas theme sepia
-/revealmap wall set atlas depth auto
+/mapreveal hand
+/mapreveal hand far autumn
+/mapreveal hand sepia y:64
+/mapreveal wall near nether
+/mapreveal wall max sepia name:atlas
+/mapreveal wall set atlas interval 60
 ```
+
+Older forms keep working: `/revealmap [depth] [scheme]`, `/revealmap reveal [depth] [theme]`, `/revealmap wall create <name> [scale]`, and `/revealmap wall set <name> theme <theme>`. In those older hand forms a bare number is still a Y-level; in `/mapreveal hand` a bare number from 0 to 4 is a zoom.
 
 ## Permissions
 
@@ -224,9 +226,9 @@ Examples:
 
 - Larger map scales sample positions farther apart but still render 16,384 pixels.
 - Revealing terrain may load generated world chunks covered by the map, so test queue and chunk limits under normal server load before creating a very large wall.
-- Scale 3 and 4 maps can address thousands of terrain chunks. Managed walls support scales 0–4 by default, and `max-chunks-per-map` provides a hard safety limit.
+- `far` and `max` maps (scales 3 and 4) can address thousands of terrain chunks. Managed walls support every zoom by default, and `max-chunks-per-map` provides a hard safety limit.
 - The plugin uses Paper's public locking API. Persistent pixel-buffer access remains version-sensitive because Bukkit does not expose a public saved-map pixel writer; verify a test map after a major server implementation update.
-- Completion output includes changed pixels, map center, scale, selected depth, scheme, and elapsed time.
+- Progress and completion output include the map ID, zoom, style, depth, changed pixels, center, and elapsed time.
 
 ## Building From Source
 

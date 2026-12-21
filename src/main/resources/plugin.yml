@@ -9,20 +9,16 @@ authors:
 website: https://github.com/Cobbleworks/Map-Revealer-Plugin
 
 commands:
-  revealmap:
-    description: Reveals the map you are holding with various options
+  mapreveal:
+    description: Reveal held maps or managed item-frame map walls with a zoom and style
     usage: |
-      /revealmap - Reveal the map in your hand
-      /revealmap [depth] - Reveal at specific Y level
-      /revealmap [depth] [scheme] - Reveal with a color scheme
-      /revealmap reveal [depth] [theme] - Render the held map explicitly
-      /revealmap lock - Lock map to prevent updates
-      /revealmap schemes - List available color schemes
-      /revealmap wall - Manage automatically refreshed item-frame map walls
-      /revealmap wall set <name> theme <theme> - Apply a wall theme
-      /revealmap wall set <name> depth <Y|auto> - Choose wall capture height
-      /revealmap help - Show help
-    aliases: [reveal, mapreveal]
+      /mapreveal hand [zoom] [style] [y:<level>] - Render the held map (or turn an empty map into one)
+      /mapreveal wall [zoom] [style] [y:<level>] - Create or restyle the frame wall you are looking at
+      /mapreveal wall <refresh|expand|info|remove|set|list> - Manage map walls
+      /mapreveal styles - List styles and zoom levels
+      /mapreveal lock - Lock the held map
+      /mapreveal help - Show help
+    aliases: [revealmap, reveal]
 
 permissions:
   maprevealer.reveal:

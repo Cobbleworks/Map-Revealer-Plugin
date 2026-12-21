@@ -3,6 +3,7 @@ package com.github.maprevealer.wall;
 import com.github.maprevealer.MapRevealerPlugin;
 import com.github.maprevealer.util.ColorScheme;
 import com.github.maprevealer.util.MapRenderService;
+import com.github.maprevealer.util.MapZoom;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
@@ -57,6 +58,9 @@ import java.util.regex.Pattern;
  */
 public final class MapWallManager implements Listener {
     private static final Pattern WALL_NAME = Pattern.compile("[a-z0-9_-]{1,32}");
+    /** Command words that would make a wall name ambiguous. */
+    private static final Set<String> RESERVED_NAMES = Set.of("create", "expand", "refresh", "remove", "info",
+            "list", "set", "help", "all");
     private final MapRevealerPlugin plugin;
     private final MapRenderService renderer;
     private final File storageFile;
@@ -77,9 +81,19 @@ public final class MapWallManager implements Listener {
         plugin.getServer().getScheduler().runTaskTimer(plugin, this::refreshDueWalls, 1200L, 1200L);
     }
 
-    public String create(Player player, String rawName, Integer requestedScale) {
-        String name = normalizeName(rawName);
+    /**
+     * Creates a wall from the frame grid the player looks at.
+     *
+     * @param rawName  wall name, or null to generate one
+     * @param zoom     zoom for new maps, or null for the configured default (adopted maps keep their zoom)
+     * @param style    style, or null for normal colors
+     * @param depthSet whether {@code depth} was chosen; a null depth then means the dimension default
+     */
+    public String create(Player player, String rawName, MapZoom zoom, ColorScheme style,
+                         boolean depthSet, Integer depth) {
+        String name = rawName == null ? nextName() : normalizeName(rawName);
         if (!WALL_NAME.matcher(name).matches()) return "Wall names may contain a-z, 0-9, underscores, and hyphens (32 characters maximum).";
+        if (RESERVED_NAMES.contains(name)) return "'" + name + "' is a command word; choose another wall name.";
         if (walls.containsKey(name)) return "A managed map wall named '" + name + "' already exists.";
         ItemFrame target = targetFrame(player).orElse(null);
         if (target == null) return "Look directly at an item frame or glow item frame within 8 blocks.";
@@ -98,13 +112,18 @@ public final class MapWallManager implements Listener {
         }
 
         World world = target.getWorld();
+        if (depthSet && depth != null) {
+            String depthError = validateDepth(world, depth);
+            if (depthError != null) return depthError;
+        }
         MapView originMap = mapInFrame(target);
-        int scaleValue = originMap == null ? (requestedScale == null ? 0 : requestedScale)
+        int scaleValue = originMap == null ? (zoom == null ? plugin.defaultZoom() : zoom).scale()
                 : originMap.getScale().getValue();
-        int maxScale = Math.max(0, Math.min(4, plugin.getConfig().getInt("map-walls.max-scale", 4)));
-        if (scaleValue < 0 || scaleValue > maxScale) return "Wall map scale must be between 0 and " + maxScale + ".";
-        if (originMap != null && requestedScale != null && requestedScale != scaleValue) {
-            return "The selected map uses scale " + scaleValue + ", not scale " + requestedScale + ".";
+        int maxScale = maxScale();
+        if (scaleValue > maxScale) return "Wall zoom can be at most " + MapZoom.ofScale(maxScale).id() + " on this server.";
+        if (originMap != null && zoom != null && zoom.scale() != scaleValue) {
+            return "The maps in these frames use zoom " + MapZoom.ofScale(scaleValue).id()
+                    + ". Create the wall without a zoom to adopt them, then change it with /mapreveal wall " + zoom.id() + ".";
         }
         int width = 128 * (1 << scaleValue);
         int originX = originMap == null ? player.getLocation().getBlockX() : originMap.getCenterX();
@@ -132,6 +151,8 @@ public final class MapWallManager implements Listener {
         long interval = Math.max(1L, plugin.getConfig().getLong("map-walls.defaults.refresh-minutes", 30L));
         MapWall wall = new MapWall(name, world.getUID(), locked, markers, autoExpand, "", interval,
                 System.currentTimeMillis() + interval * 60_000L, new ArrayList<>());
+        wall.scheme = style == null ? ColorScheme.NORMAL : style;
+        wall.depth = depthSet ? depth : null;
 
         List<ChangedFrame> changedFrames = new ArrayList<>();
         try {
@@ -151,8 +172,8 @@ public final class MapWallManager implements Listener {
         walls.put(name, wall);
         save();
         refresh(wall, player, true);
-        return "Created '" + name + "' with " + cells.size() + " maps. "
-                + (originMap == null ? "The selected frame uses your current X/Z position." : "Existing map IDs were preserved.");
+        return "Created wall '" + name + "' with " + cells.size() + " maps: " + describe(wall) + ". "
+                + (originMap == null ? "The selected frame is centered on your current X/Z position." : "Existing map IDs were preserved.");
     }
 
     public String expand(Player player, String rawName) {
@@ -202,10 +223,98 @@ public final class MapWallManager implements Listener {
     public List<String> list() {
         if (walls.isEmpty()) return List.of("No managed map walls exist.");
         return walls.values().stream().map(wall -> wall.name() + ": " + wall.frames().size()
-                + " maps, every " + wall.refreshMinutes() + " min, locked=" + wall.locked()
-                + ", markers=" + wall.playerMarkers() + ", theme=" + wall.scheme.getId()
-                + ", depth=" + (wall.depth == null ? "auto" : wall.depth)
-                + ", auto-expand=" + wall.autoExpand()).toList();
+                + " maps, " + describe(wall) + ", every " + wall.refreshMinutes() + " min").toList();
+    }
+
+    public List<String> info(String rawName) {
+        MapWall wall = walls.get(normalizeName(rawName));
+        if (wall == null) return List.of("No managed wall named '" + rawName + "' exists.");
+        MapZoom zoom = zoom(wall);
+        World world = Bukkit.getWorld(wall.worldId());
+        return List.of(
+                "Wall '" + wall.name() + "' in " + (world == null ? "an unloaded world" : world.getName())
+                        + ": " + wall.frames().size() + " maps" + (isRefreshing(wall.name()) ? " (refreshing)" : ""),
+                "Zoom: " + (zoom == null ? "unknown" : zoom.describe() + " per map"),
+                "Style: " + wall.scheme.getId() + ", depth: " + (wall.depth == null ? "auto" : "Y=" + wall.depth),
+                "Refresh every " + wall.refreshMinutes() + " min, next in "
+                        + Math.max(0, (wall.nextRefresh() - System.currentTimeMillis()) / 60_000L) + " min",
+                "Locked: " + onOff(wall.locked()) + ", markers: " + onOff(wall.playerMarkers())
+                        + ", auto-expand: " + onOff(wall.autoExpand())
+                        + (wall.label().isBlank() ? "" : ", label: " + wall.label()));
+    }
+
+    /** The managed wall owning the frame the player looks at, or null. */
+    public String targetWall(Player player) {
+        ItemFrame frame = targetFrame(player).orElse(null);
+        if (frame == null) return null;
+        String name = readWall(frame);
+        return name != null && walls.containsKey(name) ? name : null;
+    }
+
+    /** Whether the player looks at any item frame within reach. */
+    public boolean looksAtFrame(Player player) {
+        return targetFrame(player).isPresent();
+    }
+
+    /** The managed wall that uses this map id, or null. */
+    public String owningWall(int mapId) {
+        for (MapWall wall : walls.values()) {
+            if (wall.frames().stream().anyMatch(frame -> frame.mapId() == mapId)) return wall.name();
+        }
+        return null;
+    }
+
+    /**
+     * Changes the zoom, style, and/or depth of a wall and queues one refresh.
+     * Null zoom/style and an unset depth keep their current values.
+     */
+    public String update(String rawName, MapZoom zoom, ColorScheme style, boolean depthSet, Integer depth,
+                         CommandSender sender) {
+        MapWall wall = walls.get(normalizeName(rawName));
+        if (wall == null) return "No managed wall named '" + rawName + "' exists.";
+        if (depthSet && depth != null) {
+            World world = Bukkit.getWorld(wall.worldId());
+            if (world == null) return "The wall's world is not loaded.";
+            String depthError = validateDepth(world, depth);
+            if (depthError != null) return depthError;
+        }
+        if (zoom != null) {
+            String zoomError = rezoom(wall, zoom);
+            if (zoomError != null) return zoomError;
+        }
+        if (style != null) wall.scheme = style;
+        if (depthSet) wall.depth = depth;
+        applyWallOptions(wall);
+        save();
+        refresh(wall, sender, true);
+        return "Updated '" + wall.name() + "': " + describe(wall) + ".";
+    }
+
+    /** Re-centers every map of the wall around the same origin with a new zoom. */
+    private String rezoom(MapWall wall, MapZoom zoom) {
+        if (zoom.scale() > maxScale()) return "Wall zoom can be at most " + MapZoom.ofScale(maxScale()).id() + " on this server.";
+        WallFrame reference = wall.frames().stream().filter(frame -> Bukkit.getMap(frame.mapId()) != null)
+                .findFirst().orElse(null);
+        if (reference == null) return "The wall's maps no longer exist.";
+        MapView referenceMap = Bukkit.getMap(reference.mapId());
+        if (referenceMap.getScale().getValue() == zoom.scale()) return null;
+        int oldWidth = 128 << referenceMap.getScale().getValue();
+        int originX = reference.centerX() - reference.column() * oldWidth;
+        int originZ = reference.centerZ() + reference.row() * oldWidth;
+        int width = zoom.blocksPerMap();
+        MapView.Scale scale = MapView.Scale.valueOf((byte) zoom.scale());
+        for (WallFrame frame : wall.frames()) {
+            MapView map = Bukkit.getMap(frame.mapId());
+            if (map == null) continue;
+            int centerX = originX + frame.column() * width;
+            int centerZ = originZ - frame.row() * width;
+            map.setScale(scale);
+            map.setCenterX(centerX);
+            map.setCenterZ(centerZ);
+            frame.center(centerX, centerZ);
+            frame.lastHash("");
+        }
+        return null;
     }
 
     public String forceRefresh(String rawName, CommandSender sender) {
@@ -223,28 +332,24 @@ public final class MapWallManager implements Listener {
         MapWall wall = walls.get(normalizeName(rawName));
         if (wall == null) return "No managed wall named '" + rawName + "' exists.";
         String option = rawOption.toLowerCase(Locale.ROOT);
-        boolean renderChanged = false;
         switch (option) {
-            case "theme", "scheme" -> {
+            case "style", "theme", "scheme" -> {
                 ColorScheme scheme = ColorScheme.fromString(rawValue);
-                if (scheme == null) return "Unknown theme. Use /revealmap schemes to list themes.";
-                wall.scheme = scheme;
-                renderChanged = true;
+                if (scheme == null) return "Unknown style. Available styles: " + ColorScheme.getAvailableSchemes() + ".";
+                return update(wall.name(), null, scheme, false, null, null);
             }
-            case "depth" -> {
-                if (rawValue.equalsIgnoreCase("auto") || rawValue.equalsIgnoreCase("surface")) wall.depth = null;
-                else {
-                    World world = Bukkit.getWorld(wall.worldId());
-                    if (world == null) return "The wall's world is not loaded.";
-                    try {
-                        int depth = Integer.parseInt(rawValue);
-                        if (depth < world.getMinHeight() || depth >= world.getMaxHeight()) {
-                            return "Depth must be between " + world.getMinHeight() + " and " + (world.getMaxHeight() - 1) + ".";
-                        }
-                        wall.depth = depth;
-                    } catch (NumberFormatException exception) { return "Depth must be a Y-level or auto."; }
+            case "zoom", "scale" -> {
+                MapZoom zoom = MapZoom.parse(rawValue);
+                if (zoom == null) return "Unknown zoom. Use " + String.join(", ", MapZoom.ids()) + " or 0-4.";
+                return update(wall.name(), zoom, null, false, null, null);
+            }
+            case "depth", "y" -> {
+                if (rawValue.equalsIgnoreCase("auto") || rawValue.equalsIgnoreCase("surface")) {
+                    return update(wall.name(), null, null, true, null, null);
                 }
-                renderChanged = true;
+                try {
+                    return update(wall.name(), null, null, true, Integer.parseInt(rawValue), null);
+                } catch (NumberFormatException exception) { return "Depth must be a Y-level or auto."; }
             }
             case "interval" -> {
                 try {
@@ -260,7 +365,7 @@ public final class MapWallManager implements Listener {
             case "locked" -> {
                 Boolean value = parseBoolean(rawValue);
                 if (value == null) return "Use on or off for the locked setting.";
-                if (!value && requiresLock(wall)) return "Themed, depth, and Nether maps must stay locked to preserve their rendering.";
+                if (!value && requiresLock(wall)) return "Styled, depth, and Nether maps must stay locked to preserve their rendering.";
                 wall.locked(value);
             }
             case "markers" -> {
@@ -274,17 +379,55 @@ public final class MapWallManager implements Listener {
                 wall.autoExpand(value);
             }
             case "label" -> wall.label(rawValue.equalsIgnoreCase("off") ? "" : rawValue.substring(0, Math.min(48, rawValue.length())));
-            default -> { return "Unknown setting. Use theme, depth, interval, locked, markers, auto-expand, or label."; }
+            default -> { return "Unknown setting. Use " + String.join(", ", SETTINGS) + "."; }
         }
         if (requiresLock(wall)) wall.locked(true);
         applyWallOptions(wall);
         save();
-        if (renderChanged) refresh(wall, null, true);
         return "Updated " + option + " for '" + wall.name() + "'.";
     }
 
+    /** Setting names accepted by {@link #configure}. */
+    public static final List<String> SETTINGS = List.of("zoom", "style", "depth", "interval", "locked",
+            "markers", "auto-expand", "label");
+
     public List<String> names() {
         return List.copyOf(walls.keySet());
+    }
+
+    private String nextName() {
+        int number = 1;
+        while (walls.containsKey("wall-" + number)) number++;
+        return "wall-" + number;
+    }
+
+    private int maxScale() {
+        return Math.max(0, Math.min(4, plugin.getConfig().getInt("map-walls.max-scale", 4)));
+    }
+
+    private static String validateDepth(World world, int depth) {
+        if (depth < world.getMinHeight() || depth >= world.getMaxHeight()) {
+            return "Depth must be between " + world.getMinHeight() + " and " + (world.getMaxHeight() - 1) + ".";
+        }
+        return null;
+    }
+
+    private static MapZoom zoom(MapWall wall) {
+        for (WallFrame frame : wall.frames()) {
+            MapView map = Bukkit.getMap(frame.mapId());
+            if (map != null) return MapZoom.ofScale(map.getScale().getValue());
+        }
+        return null;
+    }
+
+    private static String describe(MapWall wall) {
+        MapZoom zoom = zoom(wall);
+        return "zoom " + (zoom == null ? "unknown" : zoom.id()) + ", style " + wall.scheme.getId()
+                + ", depth " + (wall.depth == null ? "auto" : "Y=" + wall.depth);
+    }
+
+    private static String onOff(boolean value) {
+        return value ? "on" : "off";
     }
 
     public boolean isRefreshing(String name) { return refreshingWalls.contains(normalizeName(name)); }
@@ -360,7 +503,7 @@ public final class MapWallManager implements Listener {
             MapView origin = Bukkit.getMap(eligible.get(0).mapId());
             int width = origin == null ? 128 : 128 * (1 << origin.getScale().getValue());
             sender.sendMessage("Rendering " + eligible.size() + " maps for '" + wall.name() + "' ("
-                    + width + " x " + width + " blocks per map). Terrain appears progressively, starting near the selected frame.");
+                    + width + "x" + width + " blocks per map). Terrain appears progressively, starting near the origin frame.");
             if (!plugin.getConfig().getBoolean("rendering.generate-missing-chunks", false))
                 sender.sendMessage("Only existing terrain is shown. Maps outside generated terrain remain transparent; larger scales can contain mostly empty areas.");
         }
@@ -799,8 +942,8 @@ public final class MapWallManager implements Listener {
         private final int mapId;
         private final int row;
         private final int column;
-        private final int centerX;
-        private final int centerZ;
+        private int centerX;
+        private int centerZ;
         private String lastHash;
 
         private WallFrame(UUID entityId, int mapId, int row, int column, int centerX, int centerZ, String lastHash) {
@@ -819,6 +962,7 @@ public final class MapWallManager implements Listener {
         private int column() { return column; }
         private int centerX() { return centerX; }
         private int centerZ() { return centerZ; }
+        private void center(int x, int z) { centerX = x; centerZ = z; }
         private String lastHash() { return lastHash; }
         private void lastHash(String value) { lastHash = value; }
     }

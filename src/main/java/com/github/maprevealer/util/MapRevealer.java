@@ -56,6 +56,7 @@ public class MapRevealer {
     static void sampleRows(TerrainReader terrain, int centerX, int centerZ, int scale,
                            Integer depth, TerrainSamples samples, int firstRow, int endRow) {
         int halfMapBlocks = (MAP_SIZE / 2) * scale;
+        samples.scale = scale;
 
         for (int pixelX = 0; pixelX < MAP_SIZE; pixelX++) {
             for (int pixelZ = firstRow; pixelZ < endRow; pixelZ++) {
@@ -68,6 +69,7 @@ public class MapRevealer {
                 samples.heights[pixelX][pixelZ] = data.height;
                 samples.baseColors[pixelX][pixelZ] = data.baseColor;
                 samples.isWater[pixelX][pixelZ] = data.isWater;
+                samples.waterDepth[pixelX][pixelZ] = data.waterDepth;
             }
         }
 
@@ -85,10 +87,10 @@ public class MapRevealer {
                 if (baseColor == 0) {
                     finalColor = 0;
                 } else if (samples.isWater[pixelX][pixelZ]) {
-                    finalColor = scheme.transformColor(baseColor);
+                    int shade = waterShade(samples.waterDepth[pixelX][pixelZ], pixelX, pixelZ);
+                    finalColor = scheme.transformColor(applyShade(baseColor, shade));
                 } else {
-                    int shade = calculateShade(samples.heights, pixelX, pixelZ);
-                    
+                    int shade = calculateShade(samples, pixelX, pixelZ);
                     finalColor = scheme.transformColor(applyShade(baseColor, shade));
                 }
                 
@@ -102,17 +104,25 @@ public class MapRevealer {
         final int[][] heights = new int[MAP_SIZE][MAP_SIZE];
         final byte[][] baseColors = new byte[MAP_SIZE][MAP_SIZE];
         final boolean[][] isWater = new boolean[MAP_SIZE][MAP_SIZE];
+        final int[][] waterDepth = new int[MAP_SIZE][MAP_SIZE];
+        int scale = 1;
     }
 
     private static class HeightColorData {
         int height;
         byte baseColor;
         boolean isWater;
+        int waterDepth;
 
         HeightColorData(int height, byte baseColor, boolean isWater) {
+            this(height, baseColor, isWater, 0);
+        }
+
+        HeightColorData(int height, byte baseColor, boolean isWater, int waterDepth) {
             this.height = height;
             this.baseColor = baseColor;
             this.isWater = isWater;
+            this.waterDepth = waterDepth;
         }
     }
 
@@ -140,8 +150,8 @@ public class MapRevealer {
         }
 
         if (block == Material.WATER) {
-            byte waterColor = getWaterColor(terrain, worldX, startY, worldZ);
-            return new HeightColorData(startY, waterColor, true);
+            return new HeightColorData(startY, (byte) (MapColorPalette.WATER * 4), true,
+                    getWaterDepth(terrain, worldX, startY, worldZ));
         }
 
         if (isFoliage(block)) {
@@ -172,23 +182,26 @@ public class MapRevealer {
         };
     }
 
-    private static int calculateShade(int[][] heights, int pixelX, int pixelZ) {
-        int currentHeight = heights[pixelX][pixelZ];
-        
-        if (pixelZ == 0) {
-            return 2;
-        }
-        
-        int northHeight = heights[pixelX][pixelZ - 1];
-        int heightDiff = currentHeight - northHeight;
-        
-        if (heightDiff > 0) {
-            return 3;
-        } else if (heightDiff < 0) {
-            return heightDiff < -1 ? 0 : 1;
-        } else {
-            return 2;
-        }
+    /**
+     * Vanilla relief shading: brighter where terrain rises toward the south,
+     * darker where it falls, with the checkerboard dither vanilla maps use.
+     * Larger scales need steeper slopes before the shade changes.
+     */
+    private static int calculateShade(TerrainSamples samples, int pixelX, int pixelZ) {
+        if (pixelZ == 0 || samples.baseColors[pixelX][pixelZ - 1] == 0) return MapColorPalette.SHADE_NORMAL;
+        int heightDiff = samples.heights[pixelX][pixelZ] - samples.heights[pixelX][pixelZ - 1];
+        double slope = heightDiff * 4.0 / (samples.scale + 4) + (((pixelX + pixelZ) & 1) - 0.5) * 0.4;
+        if (slope > 0.6) return MapColorPalette.SHADE_HIGH;
+        if (slope < -0.6) return MapColorPalette.SHADE_LOW;
+        return MapColorPalette.SHADE_NORMAL;
+    }
+
+    /** Vanilla water shading: shallow water is bright, deep water dark, dithered between bands. */
+    private static int waterShade(int depth, int pixelX, int pixelZ) {
+        double value = depth * 0.1 + ((pixelX + pixelZ) & 1) * 0.2;
+        if (value < 0.5) return MapColorPalette.SHADE_HIGH;
+        if (value > 0.9) return MapColorPalette.SHADE_LOW;
+        return MapColorPalette.SHADE_NORMAL;
     }
 
     private static byte applyShade(byte baseColor, int shade) {
@@ -231,7 +244,7 @@ public class MapRevealer {
         };
     }
 
-    private static byte getWaterColor(TerrainReader terrain, int x, int surfaceY, int z) {
+    private static int getWaterDepth(TerrainReader terrain, int x, int surfaceY, int z) {
         int depth = 0;
         int y = surfaceY;
         
@@ -239,14 +252,7 @@ public class MapRevealer {
             depth++;
             y--;
         }
-
-        if (depth > 8) {
-            return 48;
-        } else if (depth > 4) {
-            return 49;
-        } else {
-            return 50;
-        }
+        return depth;
     }
 
     public interface TerrainReader {
